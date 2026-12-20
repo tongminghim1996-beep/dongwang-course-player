@@ -1,0 +1,24 @@
+{
+  "name": "懂王AI 听课播放器",
+  "short_name": "听课",
+  "description": "极简本地课程播放器：固定顶部音频控制，独立自由滚动文字阅读。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf9f3",
+  "theme_color": "#123c37",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

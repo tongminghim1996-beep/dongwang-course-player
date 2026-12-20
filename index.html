@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="theme-color" content="#123c37" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d2b27" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="听课">
+  <title>听课 · Course Player</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="player-header" aria-label="音频播放器">
+    <div class="header-inner">
+      <div class="row title-row">
+        <span class="brand" aria-hidden="true">听课</span>
+        <div id="course-title" class="course-title" title="Course Player">Course Player</div>
+        <button type="button" id="open-btn" class="open-btn">打开课程</button>
+      </div>
+
+      <div class="row progress-row">
+        <span class="time" id="time-now">00:00</span>
+        <input
+          type="range"
+          id="seek"
+          class="seek-slider"
+          aria-label="播放进度"
+          min="0"
+          max="1"
+          step="0.1"
+          value="0"
+          disabled
+        >
+        <span class="time" id="time-total">00:00</span>
+      </div>
+
+      <div class="controls-row">
+        <div class="control-left">
+          <select id="speed" class="speed-select" aria-label="播放速度">
+            <option value="0.75">0.75×</option>
+            <option value="0.85">0.85×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.1">1.1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+            <option value="1.75">1.75×</option>
+            <option value="2">2.0×</option>
+          </select>
+        </div>
+
+        <div class="control-center">
+          <button type="button" id="back-btn" class="icon-btn jump-btn" aria-label="后退 10 秒" disabled>
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+              <path d="M17.5 6.5a13 13 0 1 1-10.7 6.5M17.5 6.5l-4.8-3.8m4.8 3.8-4.8 4.4"/>
+            </svg>
+            <span>10</span>
+          </button>
+
+          <button type="button" id="play-btn" class="play-btn" aria-label="播放" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path id="play-shape" d="M7 4.2 20 12 7 19.8Z"/>
+            </svg>
+          </button>
+
+          <button type="button" id="forward-btn" class="icon-btn jump-btn forward-btn" aria-label="前进 10 秒" disabled>
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+              <path d="M17.5 6.5a13 13 0 1 1-10.7 6.5M17.5 6.5l-4.8-3.8m4.8 3.8-4.8 4.4"/>
+            </svg>
+            <span>10</span>
+          </button>
+        </div>
+
+        <div class="control-right">
+          <button
+            type="button"
+            id="prefs-btn"
+            class="icon-btn prefs-btn"
+            aria-label="字号与外观设置"
+            aria-expanded="false"
+            aria-controls="prefs-panel"
+          >Aa</button>
+        </div>
+      </div>
+
+      <div id="status" class="status-line" role="status" aria-live="polite"></div>
+    </div>
+
+    <div id="prefs-panel" class="prefs-panel" role="dialog" aria-label="阅读设置" hidden>
+      <div class="prefs-group">
+        <span class="prefs-label">字号</span>
+        <div class="prefs-stepper">
+          <button type="button" id="font-dec" class="prefs-chip" aria-label="减小字号">A−</button>
+          <span id="font-label" class="prefs-value">标准</span>
+          <button type="button" id="font-inc" class="prefs-chip" aria-label="增大字号">A+</button>
+        </div>
+      </div>
+      <div class="prefs-group">
+        <span class="prefs-label">外观</span>
+        <div class="prefs-segment" role="radiogroup" aria-label="主题模式">
+          <button type="button" class="prefs-chip theme-opt" data-theme-choice="auto" aria-pressed="true">自动</button>
+          <button type="button" class="prefs-chip theme-opt" data-theme-choice="light" aria-pressed="false">浅色</button>
+          <button type="button" class="prefs-chip theme-opt" data-theme-choice="dark" aria-pressed="false">深色</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="reader" class="reader" tabindex="0" aria-label="课程正文">
+    <article id="article" class="article">
+      <div class="welcome">
+        <p class="welcome-kicker">本机读取 · 无需上传</p>
+        <h1 class="welcome-title">边听，边看</h1>
+        <p class="welcome-copy">选择一份由老师生成的课程 MP3，音频与完整讲稿会直接在本机打开。</p>
+        <p class="welcome-copy">上方随时暂停或前后跳 10 秒，下方的文字永远留在你正在看的位置。</p>
+        <div class="welcome-actions">
+          <button type="button" id="welcome-open-btn" class="primary-action">打开课程文件</button>
+        </div>
+        <p class="welcome-hint">也支持同时选择旧版 MP3 和独立的 .md / .txt 讲稿，或直接把文件拖到这里。</p>
+      </div>
+    </article>
+  </main>
+
+  <button type="button" id="jump-current-btn" class="jump-current-btn" hidden>
+    <span class="jump-dot" aria-hidden="true"></span>
+    <span id="jump-current-label">回到正在播放</span>
+  </button>
+
+  <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+    <div class="drop-card">松开即可打开课程 MP3 或讲稿</div>
+  </div>
+
+  <input
+    type="file"
+    id="file-input"
+    hidden
+    multiple
+    accept=".mp3,audio/mpeg,audio/mp3,.md,.txt,text/plain,text/markdown"
+  >
+  <input
+    type="file"
+    id="transcript-input"
+    hidden
+  >
+  <audio id="audio" preload="metadata" playsinline></audio>
+
+  <script src="./id3.js" defer></script>
+  <script src="./markdown.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>
