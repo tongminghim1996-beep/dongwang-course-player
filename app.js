@@ -37,6 +37,7 @@
     fontInc: document.getElementById('font-inc'),
     fontLabel: document.getElementById('font-label'),
     themeOpts: Array.from(document.querySelectorAll('.theme-opt')),
+    autoScrollOpts: Array.from(document.querySelectorAll('.autoscroll-opt')),
     status: document.getElementById('status'),
     reader: document.getElementById('reader'),
     article: document.getElementById('article'),
@@ -50,7 +51,10 @@
     currentCourseId: null,
     currentFile: null,
     currentMeta: null,
+    currentText: '',
+    currentCourseMeta: null,
     currentTitle: '',
+    needsDurationReflow: false,
     renderedCues: [],
     activeCueIndex: -1,
     isScrubbing: false,
@@ -59,10 +63,15 @@
     lastScrubCommit: 0,
     lastSavedAt: 0,
     statusTimer: null,
+    followPaused: false,
+    programmaticScrollUntil: 0,
+    lastAutoScrollTarget: null,
+    touchStartY: null,
     prefs: {
       fontIdx: 1,
       speed: 1,
       theme: 'auto',
+      autoScroll: true,
     },
   };
 
@@ -115,8 +124,16 @@
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
+    for (let i = 0; i < el.autoScrollOpts.length; i++) {
+      const btn = el.autoScrollOpts[i];
+      const isOn = btn.dataset.autoscrollChoice === 'on';
+      btn.setAttribute('aria-pressed', isOn === state.prefs.autoScroll ? 'true' : 'false');
+    }
+
     el.speed.value = String(state.prefs.speed);
     applyPlaybackRate();
+    updateJumpCurrentLabel();
+    updateJumpCurrentVisibility();
   }
 
   function savePrefs() {
@@ -134,6 +151,9 @@
     }
     if (saved.theme === 'auto' || saved.theme === 'light' || saved.theme === 'dark') {
       state.prefs.theme = saved.theme;
+    }
+    if (typeof saved.autoScroll === 'boolean') {
+      state.prefs.autoScroll = saved.autoScroll;
     }
   }
 
@@ -207,7 +227,107 @@
     updateMediaSessionPosition();
   }
 
-  function updateActiveChapter(currentSeconds) {
+  /**
+   * Compute target scrollTop placing the active highlighted paragraph slightly above
+   * the vertical midpoint (~41% down the reading viewport), while keeping the top of
+   * very tall blocks comfortably visible (~14% from top).
+   */
+  function getAutoScrollTargetTop(targetEl) {
+    const readerRect = el.reader.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const elTop = targetRect.top - readerRect.top + el.reader.scrollTop;
+    const h = readerRect.height;
+    if (h <= 0) return el.reader.scrollTop;
+
+    const anchorY = h * 0.41;
+    const effectiveHalf = Math.min(targetRect.height, h * 0.54) / 2;
+    let desired = elTop + effectiveHalf - anchorY;
+
+    const topCap = elTop - h * 0.14;
+    if (desired > topCap) {
+      desired = topCap;
+    }
+    const maxScroll = Math.max(0, el.reader.scrollHeight - h);
+    return Math.max(0, Math.min(maxScroll, desired));
+  }
+
+  function scrollActiveIntoView(instant) {
+    if (state.activeCueIndex < 0 || !state.renderedCues[state.activeCueIndex]) return;
+    const entry = state.renderedCues[state.activeCueIndex];
+    const targetEl = entry.target || entry.section;
+    if (!targetEl) return;
+
+    const desired = getAutoScrollTargetTop(targetEl);
+    const delta = Math.abs(el.reader.scrollTop - desired);
+    if (delta < 4) {
+      state.lastAutoScrollTarget = desired;
+      updateJumpCurrentVisibility();
+      return;
+    }
+
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const useSmooth = !instant && !reduceMotion;
+
+    state.lastAutoScrollTarget = desired;
+    state.programmaticScrollUntil = Date.now() + (useSmooth ? 900 : 180);
+    try {
+      el.reader.scrollTo({ top: desired, behavior: useSmooth ? 'smooth' : 'auto' });
+    } catch {
+      el.reader.scrollTop = desired;
+    }
+    updateJumpCurrentVisibility();
+  }
+
+  function pauseAutoFollow() {
+    if (!state.prefs.autoScroll || state.followPaused) return;
+    state.followPaused = true;
+    updateJumpCurrentLabel();
+    updateJumpCurrentVisibility();
+  }
+
+  function updateJumpCurrentLabel() {
+    if (state.activeCueIndex < 0 || !state.renderedCues[state.activeCueIndex]) return;
+    const activeCue = state.renderedCues[state.activeCueIndex].cue;
+    const timeLabel = MD.formatTime(activeCue.startMs / 1000);
+    const label = activeCue.isParagraph
+      ? timeLabel
+      : (activeCue.chapter || activeCue.heading || timeLabel);
+    if (state.prefs.autoScroll && state.followPaused) {
+      el.jumpCurrentLabel.textContent = '继续跟随 · ' + label;
+    } else {
+      el.jumpCurrentLabel.textContent = '回到正在播放 · ' + label;
+    }
+  }
+
+  function updateJumpCurrentVisibility() {
+    if (state.activeCueIndex < 0 || !state.renderedCues[state.activeCueIndex]) {
+      el.jumpCurrentBtn.hidden = true;
+      return;
+    }
+    if (el.audio.paused && (el.audio.currentTime || 0) < 1 && !state.followPaused) {
+      el.jumpCurrentBtn.hidden = true;
+      return;
+    }
+    const entry = state.renderedCues[state.activeCueIndex];
+    const targetEl = entry.target || entry.section;
+    const readerRect = el.reader.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const inView = targetRect.bottom > readerRect.top + 48 && targetRect.top < readerRect.bottom - 48;
+
+    if (state.prefs.autoScroll && state.followPaused) {
+      // Show resume button whenever user manually paused follow (even if paragraph is partially visible)
+      const desired = getAutoScrollTargetTop(targetEl);
+      const drifted = Math.abs(el.reader.scrollTop - desired) > 48;
+      el.jumpCurrentBtn.hidden = !drifted && inView;
+    } else {
+      el.jumpCurrentBtn.hidden = inView;
+    }
+  }
+
+  function updateActiveCue(currentSeconds, options) {
+    const opts = options || {};
     if (!state.renderedCues.length) {
       state.activeCueIndex = -1;
       el.jumpCurrentBtn.hidden = true;
@@ -224,36 +344,39 @@
       }
     }
 
-    if (activeIdx !== state.activeCueIndex) {
-      state.activeCueIndex = activeIdx;
-      for (let i = 0; i < state.renderedCues.length; i++) {
-        state.renderedCues[i].button.classList.toggle('is-active', i === activeIdx);
+    const changed = activeIdx !== state.activeCueIndex;
+    if (changed) {
+      if (state.activeCueIndex >= 0 && state.renderedCues[state.activeCueIndex]) {
+        const prev = state.renderedCues[state.activeCueIndex];
+        prev.button.classList.remove('is-active');
+        if (prev.target && prev.target !== prev.section) {
+          prev.target.classList.remove('is-active-para');
+        }
       }
-      const activeCue = state.renderedCues[activeIdx].cue;
-      const label = activeCue.chapter || activeCue.heading || MD.formatTime(activeCue.startMs / 1000);
-      el.jumpCurrentLabel.textContent = '回到正在播放 · ' + label;
+
+      state.activeCueIndex = activeIdx;
+      const cur = state.renderedCues[activeIdx];
+      cur.button.classList.add('is-active');
+      if (cur.target && cur.target !== cur.section) {
+        cur.target.classList.add('is-active-para');
+      }
+      updateJumpCurrentLabel();
     }
 
-    updateJumpCurrentVisibility();
+    const shouldFollow =
+      opts.forceScroll ||
+      (state.prefs.autoScroll &&
+        !state.followPaused &&
+        (opts.allowAutoScroll || (changed && !el.audio.paused)));
+
+    if (shouldFollow) {
+      scrollActiveIntoView(Boolean(opts.instant));
+    } else {
+      updateJumpCurrentVisibility();
+    }
   }
 
-  function updateJumpCurrentVisibility() {
-    if (state.activeCueIndex < 0 || !state.renderedCues[state.activeCueIndex]) {
-      el.jumpCurrentBtn.hidden = true;
-      return;
-    }
-    if (el.audio.paused && (el.audio.currentTime || 0) < 1) {
-      el.jumpCurrentBtn.hidden = true;
-      return;
-    }
-    const targetEl = state.renderedCues[state.activeCueIndex].section;
-    const readerRect = el.reader.getBoundingClientRect();
-    const targetRect = targetEl.getBoundingClientRect();
-    const inView = targetRect.bottom > readerRect.top + 48 && targetRect.top < readerRect.bottom - 48;
-    el.jumpCurrentBtn.hidden = inView;
-  }
-
-  function seekTo(seconds, shouldPlay) {
+  function seekTo(seconds, shouldPlay, scrollOpts) {
     const target = Math.max(0, Number(seconds) || 0);
     if (!el.audio.src) return;
 
@@ -273,7 +396,7 @@
       state.pendingSeek = clamped;
     }
     paintTime(clamped);
-    updateActiveChapter(clamped);
+    updateActiveCue(clamped, scrollOpts || { allowAutoScroll: state.prefs.autoScroll && !state.followPaused });
     saveCourseProgress(true);
     if (shouldPlay && el.audio.paused) {
       startPlayback();
@@ -346,6 +469,36 @@
     return [file.name || 'course', file.size || 0, title || ''].join('::');
   }
 
+  function renderCurrentTranscript(audioDurationMs) {
+    state.activeCueIndex = -1;
+    state.renderedCues = MD.renderLesson(el.article, {
+      text: state.currentText,
+      courseMeta: state.currentCourseMeta,
+      chapters: (state.currentMeta && state.currentMeta.chapters) || [],
+      audioDurationMs: audioDurationMs || null,
+      onJump: function (sec) {
+        state.followPaused = false;
+        seekTo(sec, true, { allowAutoScroll: state.prefs.autoScroll });
+      },
+      onAttachTranscript: function () {
+        el.transcriptInput.click();
+      },
+    });
+  }
+
+  function checkNeedsDurationReflow(text, courseMeta, chapters) {
+    if (!text || !text.trim()) return false;
+    const hasEmbeddedParagraphs =
+      courseMeta && Array.isArray(courseMeta.paragraphCues) && courseMeta.paragraphCues.length > 0;
+    if (hasEmbeddedParagraphs) return false;
+    const cues = (courseMeta && Array.isArray(courseMeta.cues) && courseMeta.cues.length)
+      ? courseMeta.cues
+      : chapters || [];
+    if (!cues.length) return true;
+    const last = cues[cues.length - 1];
+    return !last || last.endMs == null || last.endMs <= last.startMs;
+  }
+
   async function loadCourse(mp3File, externalTranscriptFile) {
     saveCourseProgress(true);
     el.audio.pause();
@@ -364,7 +517,6 @@
     if (externalTranscriptFile) {
       try {
         text = await externalTranscriptFile.text();
-        // External text supersedes embedded line-anchor map unless it's identical
         if (text !== meta.transcript) {
           courseMeta = null;
         }
@@ -378,30 +530,26 @@
 
     state.currentFile = mp3File;
     state.currentMeta = meta;
+    state.currentText = text;
+    state.currentCourseMeta = courseMeta;
     state.currentTitle = title;
     state.currentCourseId = buildCourseId(mp3File, title);
+    state.needsDurationReflow = checkNeedsDurationReflow(text, courseMeta, meta.chapters);
     state.activeCueIndex = -1;
     state.pendingSeek = null;
     state.pendingAutoplay = false;
+    state.followPaused = false;
+    state.lastAutoScrollTarget = null;
 
     el.title.textContent = title;
     el.title.title = title;
     document.title = title + ' · 听课';
 
-    state.renderedCues = MD.renderLesson(el.article, {
-      text: text,
-      courseMeta: courseMeta,
-      chapters: meta.chapters,
-      onJump: function (sec) {
-        seekTo(sec, true);
-      },
-      onAttachTranscript: function () {
-        el.transcriptInput.click();
-      },
-    });
+    renderCurrentTranscript(null);
 
     // Restore reading scroll position if this exact course was opened previously
     const savedProgress = getProgressMap()[state.currentCourseId];
+    state.programmaticScrollUntil = Date.now() + 250;
     if (savedProgress && typeof savedProgress.scrollTop === 'number' && savedProgress.scrollTop > 0) {
       el.reader.scrollTop = savedProgress.scrollTop;
     } else {
@@ -433,21 +581,20 @@
     }
     try {
       const text = await transcriptFile.text();
-      state.renderedCues = MD.renderLesson(el.article, {
-        text: text,
-        courseMeta: null,
-        chapters: state.currentMeta.chapters || [],
-        onJump: function (sec) {
-          seekTo(sec, true);
-        },
-        onAttachTranscript: function () {
-          el.transcriptInput.click();
-        },
-      });
+      state.currentText = text;
+      state.currentCourseMeta = null;
+      const durationMs =
+        Number.isFinite(el.audio.duration) && el.audio.duration > 0
+          ? Math.round(el.audio.duration * 1000)
+          : null;
+      state.needsDurationReflow = !durationMs;
+      state.followPaused = false;
+
+      renderCurrentTranscript(durationMs);
       setControlsEnabled(el.audio.readyState >= 1);
+      state.programmaticScrollUntil = Date.now() + 200;
       el.reader.scrollTop = 0;
-      state.activeCueIndex = -1;
-      updateActiveChapter(el.audio.currentTime || 0);
+      updateActiveCue(el.audio.currentTime || 0, { allowAutoScroll: false });
       showStatus('已加载讲稿：' + transcriptFile.name, 3000);
     } catch {
       showStatus('无法读取讲稿文件。', 4000);
@@ -487,6 +634,15 @@
     const duration = Number.isFinite(el.audio.duration) ? el.audio.duration : 0;
     el.seek.max = String(duration > 0 ? duration : 1);
     el.timeTotal.textContent = MD.formatTime(duration);
+
+    if (state.needsDurationReflow && duration > 0) {
+      const prevScroll = el.reader.scrollTop;
+      state.needsDurationReflow = false;
+      renderCurrentTranscript(Math.round(duration * 1000));
+      state.programmaticScrollUntil = Date.now() + 200;
+      el.reader.scrollTop = prevScroll;
+    }
+
     setControlsEnabled(true);
     applyPlaybackRate();
 
@@ -501,7 +657,7 @@
         // Ignore if browser defers seek
       }
       paintTime(target);
-      updateActiveChapter(target);
+      updateActiveCue(target, { allowAutoScroll: autoplay && state.prefs.autoScroll });
       if (!autoplay && target > 2) {
         showStatus('已恢复上次进度 ' + MD.formatTime(target), 3000);
       }
@@ -510,7 +666,7 @@
       }
     } else {
       paintTime(el.audio.currentTime || 0);
-      updateActiveChapter(el.audio.currentTime || 0);
+      updateActiveCue(el.audio.currentTime || 0, { allowAutoScroll: false });
     }
     updateMediaSessionPosition();
   });
@@ -523,14 +679,14 @@
     if (state.isScrubbing) return;
     const t = el.audio.currentTime || 0;
     paintTime(t);
-    updateActiveChapter(t);
+    updateActiveCue(t);
     saveCourseProgress(false);
   });
 
   el.audio.addEventListener('seeked', function () {
     const t = el.audio.currentTime || 0;
     paintTime(t);
-    updateActiveChapter(t);
+    updateActiveCue(t, { allowAutoScroll: state.prefs.autoScroll && !state.followPaused });
     applyPlaybackRate();
     updateMediaSessionPosition();
   });
@@ -538,6 +694,9 @@
   el.audio.addEventListener('play', function () {
     applyPlaybackRate();
     paintPlayState();
+    if (state.prefs.autoScroll && !state.followPaused) {
+      scrollActiveIntoView(false);
+    }
   });
 
   el.audio.addEventListener('pause', function () {
@@ -555,7 +714,7 @@
     showStatus('无法解码这份音频，请重新选择有效的 MP3 文件。');
   });
 
-  // Playback controls (never touch reader.scrollTop)
+  // Playback controls
   el.playBtn.addEventListener('click', function () {
     if (el.audio.paused) startPlayback();
     else el.audio.pause();
@@ -577,6 +736,7 @@
   el.seek.addEventListener('input', function () {
     const val = Number(el.seek.value) || 0;
     paintTime(val);
+    updateActiveCue(val, { allowAutoScroll: false });
     const now = Date.now();
     if (!state.isScrubbing || now - state.lastScrubCommit >= 140) {
       state.lastScrubCommit = now;
@@ -610,7 +770,7 @@
     savePrefs();
   });
 
-  // Appearance popover (font size + light/dark mode)
+  // Appearance & auto-scroll popover
   el.prefsBtn.addEventListener('click', function (e) {
     e.stopPropagation();
     togglePrefsPanel();
@@ -648,16 +808,66 @@
     });
   }
 
-  // Reader scroll tracking (updates "return to current chapter" pill + persists scroll position)
+  for (let i = 0; i < el.autoScrollOpts.length; i++) {
+    el.autoScrollOpts[i].addEventListener('click', function (e) {
+      const enabled = e.currentTarget.dataset.autoscrollChoice === 'on';
+      state.prefs.autoScroll = enabled;
+      state.followPaused = false;
+      applyPrefs();
+      savePrefs();
+      if (enabled && state.activeCueIndex >= 0) {
+        scrollActiveIntoView(false);
+      }
+    });
+  }
+
+  // Detect manual user scrolling so auto-scroll never fights the user
+  el.reader.addEventListener('wheel', function () {
+    if (!el.audio.paused && state.prefs.autoScroll) {
+      pauseAutoFollow();
+    }
+  }, { passive: true });
+
+  el.reader.addEventListener('touchstart', function (e) {
+    if (e.touches && e.touches.length) {
+      state.touchStartY = e.touches[0].clientY;
+    }
+  }, { passive: true });
+
+  el.reader.addEventListener('touchmove', function (e) {
+    if (state.touchStartY !== null && e.touches && e.touches.length) {
+      if (Math.abs(e.touches[0].clientY - state.touchStartY) > 6) {
+        if (!el.audio.paused && state.prefs.autoScroll) {
+          pauseAutoFollow();
+        }
+      }
+    }
+  }, { passive: true });
+
+  el.reader.addEventListener('touchend', function () {
+    state.touchStartY = null;
+  }, { passive: true });
+
   el.reader.addEventListener('scroll', function () {
+    if (
+      Date.now() > state.programmaticScrollUntil &&
+      !el.audio.paused &&
+      state.prefs.autoScroll &&
+      !state.followPaused &&
+      state.lastAutoScrollTarget !== null &&
+      Math.abs(el.reader.scrollTop - state.lastAutoScrollTarget) > 36
+    ) {
+      pauseAutoFollow();
+    }
     updateJumpCurrentVisibility();
     saveCourseProgress(false);
   }, { passive: true });
 
   el.jumpCurrentBtn.addEventListener('click', function () {
     if (state.activeCueIndex < 0 || !state.renderedCues[state.activeCueIndex]) return;
-    const target = state.renderedCues[state.activeCueIndex].section;
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    state.followPaused = false;
+    updateJumpCurrentLabel();
+    scrollActiveIntoView(false);
   });
 
   // File pickers
@@ -743,8 +953,16 @@
       el.fontDec.click();
     } else if (e.key === '=' || e.key === '+') {
       el.fontInc.click();
-    } else if ((e.key === 'g' || e.key === 'G') && !el.jumpCurrentBtn.hidden) {
-      el.jumpCurrentBtn.click();
+    } else if ((e.key === 'g' || e.key === 'G') && state.activeCueIndex >= 0) {
+      state.followPaused = false;
+      updateJumpCurrentLabel();
+      scrollActiveIntoView(false);
+    } else if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'PageUp' || e.key === 'PageDown') &&
+      !el.audio.paused &&
+      state.prefs.autoScroll
+    ) {
+      pauseAutoFollow();
     }
   });
 

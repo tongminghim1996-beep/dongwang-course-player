@@ -312,7 +312,8 @@
     if (txxxMap[COURSE_META_KEY]) {
       try {
         const parsed = JSON.parse(txxxMap[COURSE_META_KEY]);
-        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.cues)) {
+        if (parsed && typeof parsed === 'object' && (Array.isArray(parsed.cues) || Array.isArray(parsed.paragraphCues))) {
+          if (!Array.isArray(parsed.cues)) parsed.cues = [];
           courseMeta = parsed;
         }
       } catch {
