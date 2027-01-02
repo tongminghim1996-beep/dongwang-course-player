@@ -1,5 +1,5 @@
 // Bump with the URLs in index.html and manifest.webmanifest on each shell release.
-const VERSION = 3;
+const VERSION = 4;
 const PREFIX = 'dongwang-course-player-v';
 const CACHE = PREFIX + VERSION;
 const ROOT = self.registration.scope;

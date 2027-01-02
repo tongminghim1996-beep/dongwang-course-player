@@ -26,7 +26,7 @@
   }
 
   function isQuizHeading(text) {
-    return /(?:^|\b)quiz\b|课后测验|随堂测验|测验题|练习题|仅文字|不进音频/i.test(String(text || ''));
+    return /(?:^|\b)quiz\b|测验|练习题|[一二三四五六七八九十两\d]+\s*道题|仅文字|不进音频/i.test(String(text || ''));
   }
 
   function isSafeHttpUrl(url) {
@@ -1137,7 +1137,7 @@
     return btn;
   }
 
-  function assignSectionParagraphCues(paraBlocks, chapterCue, embeddedParaCues, sectionStartLine, sectionEndLine, fallbackEndMs) {
+  function assignSectionParagraphCues(paraBlocks, chapterCue, embeddedParaCues, sectionStartLine, sectionEndLine, fallbackEndMs, measuredOnly) {
     if (!paraBlocks.length) return [];
 
     // Filter embedded paragraphCues belonging to this section
@@ -1192,7 +1192,7 @@
           if (typeof al !== 'number') continue;
           const inRange = al >= pb.startLine && al <= pb.endLine;
           const dist = inRange ? 0 : Math.min(Math.abs(al - pb.startLine), Math.abs(al - pb.endLine));
-          if (dist <= 2 && dist < bestDist) {
+          if (dist <= (measuredOnly ? 0 : 2) && dist < bestDist) {
             bestDist = dist;
             bestIdx = i;
           }
@@ -1202,6 +1202,24 @@
           used.add(bestIdx);
         }
       }
+    }
+
+    if (measuredOnly) {
+      // v3 timecodes are measured from the recording. A block without one is not read aloud, so never guess.
+      return paraBlocks.map(function (pb, k) {
+        const a = assigned[k];
+        if (!a) return null;
+        return {
+          startMs: Number(a.startMs),
+          endMs: Number(a.endMs),
+          chapter: chapterCue ? chapterCue.chapter || chapterCue.heading || '' : '',
+          heading: chapterCue ? chapterCue.heading || chapterCue.chapter || '' : '',
+          preview: a.preview || makePreview(pb.text),
+          anchorLine: pb.startLine,
+          endLine: pb.endLine,
+          isParagraph: true,
+        };
+      });
     }
 
     // Fill any remaining unassigned blocks proportionally between anchored neighbors (or across chapter span for legacy MP3s)
@@ -1393,6 +1411,9 @@
         ? courseMeta.paragraphCues
         : null;
 
+    const measuredOnly = Boolean(embeddedParaCues && Number(courseMeta.v) >= 3);
+    const textOnlyLines = new Set(measuredOnly && Array.isArray(courseMeta.textOnlyLines) ? courseMeta.textOnlyLines : []);
+
     const anchoredByLine = new Map();
     const unanchoredCues = [];
     for (let i = 0; i < cues.length; i++) {
@@ -1423,7 +1444,12 @@
     const headings = extractMarkdownHeadings(lines);
     for (let i = 0; i < headings.length; i++) {
       const h = headings[i];
-      if (!anchoredByLine.has(h.lineNo) && isQuizHeading(h.raw)) {
+      if (measuredOnly) {
+        if (!textOnlyLines.has(h.lineNo)) continue;
+        splitSet.add(h.lineNo);
+        const after = headings.slice(i + 1).find(function (x) { return x.level <= h.level; });
+        if (after) splitSet.add(after.lineNo);
+      } else if (!anchoredByLine.has(h.lineNo) && isQuizHeading(h.raw)) {
         splitSet.add(h.lineNo);
       }
     }
@@ -1451,11 +1477,13 @@
 
       const lineCues = anchoredByLine.get(startLine) || [];
       const firstLineHead = sliceLines[0].match(/^(#{1,4})[ \t]+(.+?)\s*#*\s*$/);
-      const isTextOnlyQuiz = lineCues.length === 0 && firstLineHead && isQuizHeading(firstLineHead[2]);
+      const isTextOnlyQuiz = measuredOnly
+        ? textOnlyLines.has(startLine)
+        : lineCues.length === 0 && firstLineHead && isQuizHeading(firstLineHead[2]);
 
       const shouldCollectParas =
         !isTextOnlyQuiz &&
-        (lineCues.length > 0 || (!hasSpokenChapters && audioDurationMs && audioDurationMs > 3000));
+        (measuredOnly || lineCues.length > 0 || (!hasSpokenChapters && audioDurationMs && audioDurationMs > 3000));
 
       const rendered = renderSectionBlocks(section, sliceLines, startLine, shouldCollectParas);
       const paraBlocks = rendered.paraBlocks;
@@ -1469,10 +1497,10 @@
         tag.textContent = '仅文字';
         cueRow.appendChild(tag);
         section.insertBefore(cueRow, section.firstChild);
-      } else if (lineCues.length > 0) {
-        const primaryCue = lineCues[0];
+      } else if (lineCues.length > 0 || measuredOnly) {
+        const primaryCue = lineCues[0] || null;
         const fallbackEndMs =
-          primaryCue.endMs != null && primaryCue.endMs > primaryCue.startMs
+          primaryCue && primaryCue.endMs != null && primaryCue.endMs > primaryCue.startMs
             ? primaryCue.endMs
             : audioDurationMs;
 
@@ -1482,15 +1510,17 @@
           embeddedParaCues,
           startLine,
           startLine + sliceLines.length - 1,
-          fallbackEndMs
+          fallbackEndMs,
+          measuredOnly
         );
+        const firstCue = paraCueList.find(Boolean);
 
         // Show chapter heading pill when there are no paragraphs, multiple chapter cues on this line,
         // or when the chapter starts with a spoken heading intro (>= 1.5s before paragraph 1).
-        const hasDistinctChapterIntro =
-          !paraCueList.length ||
+        const hasDistinctChapterIntro = Boolean(primaryCue) && (
+          !firstCue ||
           lineCues.length > 1 ||
-          paraCueList[0].startMs - primaryCue.startMs >= 1500;
+          firstCue.startMs - primaryCue.startMs >= 1500);
 
         if (hasDistinctChapterIntro) {
           const cueRow = document.createElement('div');
@@ -1514,6 +1544,7 @@
         }
 
         for (let k = 0; k < paraBlocks.length; k++) {
+          if (!paraCueList[k]) continue;
           const pCue = Object.assign({}, paraCueList[k], { index: renderedCues.length });
           const btn = attachParaCueButton(paraBlocks[k], pCue, onJump);
           renderedCues.push({

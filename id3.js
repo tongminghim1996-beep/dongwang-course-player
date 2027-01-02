@@ -307,6 +307,11 @@
         usltFrames.slice().sort(function (a, b) { return b.text.length - a.text.length; })[0];
       transcript = preferred ? preferred.text : '';
     }
+    if (!transcript.trim()) {
+      // A plain FFmpeg re-encode turns USLT into a "lyrics-xxx" TXXX frame. The text is still complete, so use it.
+      const key = Object.keys(txxxMap).find(function (k) { return k === 'LYRICS' || k.indexOf('LYRICS-') === 0; });
+      if (key) transcript = txxxMap[key];
+    }
 
     let courseMeta = null;
     if (txxxMap[COURSE_META_KEY]) {

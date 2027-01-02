@@ -3,7 +3,7 @@
   "short_name": "听课",
   "description": "极简本地课程播放器：固定顶部音频控制，独立自由滚动文字阅读。",
   "id": "./index.html",
-  "start_url": "./index.html?v=3",
+  "start_url": "./index.html?v=4",
   "scope": "./",
   "display": "standalone",
   "background_color": "#fbf9f3",
